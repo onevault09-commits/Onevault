@@ -1,0 +1,16 @@
+// Template only. Generate the real lib/firebase_options.dart with:
+//   flutterfire configure --project=<your-project-id> --platforms=android
+// The real file is git-ignored.
+import 'package:firebase_core/firebase_core.dart';
+
+class DefaultFirebaseOptions {
+  static FirebaseOptions get currentPlatform => android;
+
+  static const FirebaseOptions android = FirebaseOptions(
+    apiKey: '<ANDROID_API_KEY>',
+    appId: '<ANDROID_APP_ID>',
+    messagingSenderId: '<SENDER_ID>',
+    projectId: '<PROJECT_ID>',
+    storageBucket: '<PROJECT_ID>.firebasestorage.app',
+  );
+}

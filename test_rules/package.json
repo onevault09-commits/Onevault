@@ -1,0 +1,13 @@
+{
+  "name": "onevault-firestore-rules-tests",
+  "private": true,
+  "type": "module",
+  "description": "Firestore security rules tests (run against the local emulator).",
+  "scripts": {
+    "test": "cd .. && JAVA_HOME=${JAVA_HOME_21:-/opt/android-studio/jbr} PATH=${JAVA_HOME_21:-/opt/android-studio/jbr}/bin:$PATH firebase emulators:exec --only firestore --project demo-onevault \"node --test --test-concurrency=1 test_rules/rules.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0"
+  }
+}

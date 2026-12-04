@@ -1,0 +1,246 @@
+rules_version = '2';
+
+// OneVault Firestore security rules.
+// - Every document lives under users/{uid}; only that verified user may
+//   access it.
+// - Every write is validated against an exact field whitelist with types,
+//   ranges and string lengths. Unknown fields are rejected.
+// - Subscription history events are append-only. They can only be removed
+//   while their subscription is being deleted (pendingDeletion == true) or
+//   after it no longer exists, which supports safe, resumable deletion.
+// - Anything not explicitly allowed is denied.
+// DO NOT deploy without reviewing; deployment is a manual, approved step.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function verified() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return verified() && request.auth.uid == uid;
+    }
+
+    function isStr(v, min, max) {
+      return v is string && v.size() >= min && v.size() <= max;
+    }
+
+    function optStr(d, k, max) {
+      return !(k in d) || d[k] == null || isStr(d[k], 0, max);
+    }
+
+    function isDate(v) {
+      return v is string && v.matches('^[0-9]{4}-[0-1][0-9]-[0-3][0-9]$');
+    }
+
+    function optDate(d, k) {
+      return !(k in d) || d[k] == null || isDate(d[k]);
+    }
+
+    function isCurrency(v) {
+      return v is string && v.matches('^[A-Z]{3}$');
+    }
+
+    function isMoney(v) {
+      return v is int && v >= 0 && v <= 1000000000000;
+    }
+
+    function optMoney(d, k) {
+      return !(k in d) || d[k] == null || isMoney(d[k]);
+    }
+
+    function categories() {
+      return ['streaming', 'music', 'software', 'cloud', 'gaming', 'education',
+              'productivity', 'telecom', 'shopping', 'fitness', 'other'];
+    }
+
+    function statuses() {
+      return ['active', 'trial', 'paused', 'cancelled'];
+    }
+
+    // ---------- profile ----------
+    function validProfile(d) {
+      return d.keys().hasOnly(['uid', 'displayName', 'email',
+               'currencyPreference', 'reminderLeadDays', 'themePreference',
+               'aiEnabled', 'notificationsEnabled', 'onboardingCompleted',
+               'defaultView', 'createdAt', 'updatedAt'])
+          && d.keys().hasAll(['uid', 'displayName', 'email',
+               'currencyPreference', 'reminderLeadDays', 'themePreference',
+               'aiEnabled', 'notificationsEnabled', 'onboardingCompleted',
+               'defaultView', 'createdAt', 'updatedAt'])
+          && isStr(d.displayName, 0, 80)
+          && isStr(d.email, 0, 254)
+          && isCurrency(d.currencyPreference)
+          && d.reminderLeadDays is int
+          && d.reminderLeadDays >= 0 && d.reminderLeadDays <= 30
+          && d.themePreference in ['system', 'dark', 'light']
+          && d.aiEnabled is bool
+          && d.notificationsEnabled is bool
+          && d.onboardingCompleted is bool
+          && d.defaultView in ['list', 'compact']
+          && d.createdAt is timestamp
+          && d.updatedAt is timestamp;
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+          && validProfile(request.resource.data)
+          && request.resource.data.uid == uid
+          && request.resource.data.email == request.auth.token.get('email', '')
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+      allow update: if isOwner(uid)
+          && validProfile(request.resource.data)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && (request.resource.data.email == resource.data.email
+              || request.resource.data.email == request.auth.token.get('email', ''))
+          && request.resource.data.updatedAt == request.time;
+
+      allow delete: if isOwner(uid);
+
+      // ---------- subscriptions ----------
+      function validSubscription(d) {
+        return d.keys().hasOnly(['serviceName', 'serviceId', 'plan',
+                 'amountMinor', 'currency', 'interval', 'startDate',
+                 'firstBillingDate', 'trialEndDate', 'category', 'status',
+                 'archived', 'notes', 'website', 'source', 'sourceRef',
+                 'cancelledOn', 'pausedOn', 'pendingDeletion', 'createdAt',
+                 'updatedAt'])
+            && d.keys().hasAll(['serviceName', 'plan', 'amountMinor',
+                 'currency', 'interval', 'startDate', 'firstBillingDate',
+                 'category', 'status', 'archived', 'source',
+                 'pendingDeletion', 'createdAt', 'updatedAt'])
+            && isStr(d.serviceName, 1, 80)
+            && optStr(d, 'serviceId', 40)
+            && isStr(d.plan, 0, 80)
+            && isMoney(d.amountMinor)
+            && isCurrency(d.currency)
+            && d.interval in ['weekly', 'monthly', 'quarterly', 'halfYearly', 'yearly']
+            && isDate(d.startDate)
+            && isDate(d.firstBillingDate)
+            && optDate(d, 'trialEndDate')
+            && d.category in categories()
+            && d.status in statuses()
+            && d.archived is bool
+            && optStr(d, 'notes', 500)
+            && optStr(d, 'website', 200)
+            && d.source in ['manual', 'receipt', 'gmail']
+            && optStr(d, 'sourceRef', 128)
+            && optDate(d, 'cancelledOn')
+            && optDate(d, 'pausedOn')
+            && d.pendingDeletion is bool
+            && d.createdAt is timestamp
+            && d.updatedAt is timestamp
+            // A trial must have an end date.
+            && (d.status != 'trial' || (('trialEndDate' in d) && isDate(d.trialEndDate)));
+      }
+
+      match /subscriptions/{subId} {
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+            && validSubscription(request.resource.data)
+            && request.resource.data.pendingDeletion == false
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.updatedAt == request.time;
+
+        // Once marked for deletion a subscription is frozen until deleted.
+        allow update: if isOwner(uid)
+            && resource.data.pendingDeletion == false
+            && validSubscription(request.resource.data)
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.source == resource.data.source
+            && request.resource.data.updatedAt == request.time;
+
+        allow delete: if isOwner(uid);
+
+        // ---------- append-only history ----------
+        function validEvent(d) {
+          return d.keys().hasOnly(['type', 'at', 'amountMinor',
+                   'previousAmountMinor', 'currency', 'fromStatus',
+                   'toStatus', 'note'])
+              && d.keys().hasAll(['type', 'at'])
+              && d.type in ['created', 'updated', 'priceChanged', 'paused',
+                            'resumed', 'cancelled', 'reactivated', 'archived',
+                            'unarchived', 'trialStarted', 'trialConverted',
+                            'imported']
+              && d.at == request.time
+              && optMoney(d, 'amountMinor')
+              && optMoney(d, 'previousAmountMinor')
+              && (!('currency' in d) || d.currency == null || isCurrency(d.currency))
+              && (!('fromStatus' in d) || d.fromStatus == null || d.fromStatus in statuses())
+              && (!('toStatus' in d) || d.toStatus == null || d.toStatus in statuses())
+              && optStr(d, 'note', 200);
+        }
+
+        function subPath() {
+          return /databases/$(database)/documents/users/$(uid)/subscriptions/$(subId);
+        }
+
+        match /events/{eventId} {
+          allow read: if isOwner(uid);
+
+          // Events may be written in the same batch as their subscription.
+          allow create: if isOwner(uid)
+              && existsAfter(subPath())
+              && getAfter(subPath()).data.pendingDeletion == false
+              && validEvent(request.resource.data);
+
+          allow update: if false;
+
+          allow delete: if isOwner(uid)
+              && (!exists(subPath()) || get(subPath()).data.pendingDeletion == true);
+        }
+      }
+
+      // ---------- receipt metadata (files stay on the device) ----------
+      function validReceipt(d) {
+        return d.keys().hasOnly(['merchant', 'plan', 'amountMinor', 'currency',
+                 'date', 'kind', 'category', 'subscriptionId', 'source',
+                 'localFile', 'note', 'createdAt', 'updatedAt'])
+            && d.keys().hasAll(['merchant', 'date', 'kind', 'source',
+                 'createdAt', 'updatedAt'])
+            && isStr(d.merchant, 1, 80)
+            && optStr(d, 'plan', 80)
+            && optMoney(d, 'amountMinor')
+            && (!('currency' in d) || d.currency == null || isCurrency(d.currency))
+            && isDate(d.date)
+            && d.kind in ['subscription', 'document', 'bill']
+            && (!('category' in d) || d.category == null || d.category in categories())
+            && optStr(d, 'subscriptionId', 64)
+            && d.source in ['camera', 'gallery', 'pdf', 'gmail', 'manual']
+            && optStr(d, 'localFile', 200)
+            && optStr(d, 'note', 300)
+            && d.createdAt is timestamp
+            && d.updatedAt is timestamp;
+      }
+
+      match /receipts/{receiptId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+            && validReceipt(request.resource.data)
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(uid)
+            && validReceipt(request.resource.data)
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.updatedAt == request.time;
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Deny everything else.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
